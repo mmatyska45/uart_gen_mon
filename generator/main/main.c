@@ -12,24 +12,15 @@
 #include "freertos/task.h"
 
 /*
- * ============================================================================
- * UARTgen - Vysílač / Generátor provozu + měření RTT (ESP32-S3 #1)
- * ============================================================================
- * Úkol: Nepřetržitě generovat testovací datové rámce a posílat je přes UART1
- *       rychlostí 2 000 000 bps (2 Mbps) na druhé ESP32-S3.
- *       Do hlavičky vkládá časovou značku `t_tx` a poslední změřené `last_rtt_us`,
- *       na zpětné lince (GPIO 18) přijímá 14B Echo a počítá celkové RTT (v us).
- *
- * Teoretická propustnost při UART 8N1 (1 start + 8 datových + 1 stop bit = 10 bitů/B):
- *   - Max. rychlost na lince: 2 000 000 / 10 = 200 000 B/s = 1,600 Mbps datových bitů.
- *   - Jeden rámec má 20 B hlavičku + 512 B payload + 4 B CRC32 = 536 B.
- *   - Čistý datový tok (payload): 1,600 * (512 / 536) = ~1,528 Mbps (cca 373 pkt/s).
+ * ========================================================
+ * Vysílač / Generátor provozu + měření RTT (ESP32-S3 #1)
+ * ========================================================
  */
 
 /* Parametry UART linky a generovaných rámců */
-#define UART_PORT       UART_NUM_1   /* UART0 je vyhrazený pro USB-UART konzoli (logy) */
-#define TX_GPIO         17           /* Výstup TX -> propojit křížem na RX (GPIO 18) druhého ESP */
-#define RX_GPIO         18           /* Zpětný vstup RX <- TX (GPIO 17) druhého ESP pro Echo RTT */
+#define UART_PORT       UART_NUM_1   
+#define TX_GPIO         17           
+#define RX_GPIO         18           
 #define UART_BAUD       2000000      /* 2 Mbps: přesný celočíselný dělič z 80 MHz APB hodin */
 #define PAYLOAD_SIZE    512U         /* Počet užitečných bajtů v jednom rámci */
 #define REPORT_MS       1000         /* Interval výpisu statistiky do konzole (ms) */
@@ -51,6 +42,9 @@ static uint64_t s_tx_payload_bytes;
 static uint64_t s_tx_wire_bytes;
 static uint32_t s_last_rtt_us;
 
+/**
+ * VVV Zapíše/přečte x-bitové číslo bez znaménka do/z bufferu v pořadí Little-Endian. VVV
+ */
 static inline void put_u16_le(uint8_t *p, uint16_t v)
 {
     p[0] = (uint8_t)(v & 0xFFU);
@@ -135,7 +129,7 @@ static void build_frame(uint32_t seq, uint32_t last_rtt_us, uint8_t *buf)
     put_u32_le(buf + HEADER_SIZE + PAYLOAD_SIZE, crc);
 }
 
-/* Úloha vysílače: neustále generuje rámce a zapisuje je do UART1 */
+/* Úloha vysílače (jádro 0): neustále generuje rámce a zapisuje je do UART1 */
 static void tx_task(void *arg)
 {
     (void)arg;
@@ -166,7 +160,8 @@ static void tx_task(void *arg)
     }
 }
 
-/* Zpracuje jeden bajt ze zpětného Echo rámce (14 B) a po jeho dokončení spočítá RTT */
+/* Zpracuje (ověří hlavičku a kontrolní součet jeden bajt ze zpětného Echo rámce (14 B)
+ a po jeho dokončení spočítá RTT */
 static void feed_echo_byte(uint8_t b, uint8_t *echo, size_t *pos)
 {
     if (*pos == 0U) {
@@ -202,7 +197,7 @@ static void feed_echo_byte(uint8_t b, uint8_t *echo, size_t *pos)
     }
 }
 
-/* Úloha na jádru 1: okamžitě přijímá 14B Echo odpovědi od přijímače a aktualizuje RTT */
+/* Úloha na jádru 1: okamžitě přijímá 14B echo odpovědi od přijímače a aktualizuje RTT */
 static void rx_echo_task(void *arg)
 {
     (void)arg;
@@ -232,7 +227,7 @@ static void rx_echo_task(void *arg)
     }
 }
 
-/* Úloha statistik: každou sekundu spočítá a vypíše přenosovou rychlost TX a RTT */
+/* Úloha statistik (jádro 0): každou sekundu spočítá a vypíše přenosovou rychlost TX a RTT */
 static void stats_task(void *arg)
 {
     (void)arg;
@@ -272,6 +267,9 @@ static void stats_task(void *arg)
     }
 }
 
+/**
+ * Vstupní bod firmwaru vysílače: inicializuje UART1 a spustí FreeRTOS úlohy.
+ */
 void app_main(void)
 {
     /* Konfigurace UART1: 2 000 000 bps, 8 datových bitů, bez parity, 1 stop bit, bez HW řízení toku */
