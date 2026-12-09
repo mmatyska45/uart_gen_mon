@@ -12,28 +12,23 @@
 #include "freertos/task.h"
 
 /*
- * ============================================================================
+ * ====================================================================
  * UARTgen - Přijímač / Monitor provozu + Echo pro RTT (ESP32-S3 #2)
- * ============================================================================
- * Úkol: Přijímat proud bajtů z UAR T1 rychlostí 2 000 000 bps (2 Mbps),
- *       hledat v něm datové rámce z vysílače, kontrolovat integritu dat
- *       (CRC32, obsah PRNG payloadu, návaznost sekvenčních čísel), pravidelně
- *       vracet krátké 14B Echo s časovou značkou `t_tx` a každou sekundu
- *       vypisovat rychlost, celkové RTT (v us) a čítače chyb do konzole.
+ * ====================================================================
  */
 
 /* Parametry UART příjmu a zpětného Echo vysílání */
-#define UART_PORT       UART_NUM_1   /* UART0 zůstává pro výpis logů na USB-UART */
-#define TX_GPIO         17           /* Zpětný výstup TX -> propojit na RX (GPIO 18) vysílače */
-#define RX_GPIO         18           /* Vstup RX <- propojit na TX (GPIO 17) vysílače */
+#define UART_PORT       UART_NUM_1  
+#define TX_GPIO         17           
+#define RX_GPIO         18           
 #define UART_BAUD       2000000      /* Musí přesně odpovídat rychlosti vysílače */
 #define RX_BUF_SIZE     32768        /* Velký 32 KB kruhový buffer v RAM proti přetečení při 2 Mbps */
 #define EVENT_Q_SIZE    32           /* Hloubka fronty UART událostí z přerušení */
 #define REPORT_MS       1000         /* Interval výpisu statistiky do konzole (ms) */
 
 /* Konstanty očekávaného formátu rámce a 14B Echo odpovědi */
-#define FRAME_MAGIC_0   0xAAU
-#define FRAME_MAGIC_1   0x55U
+#define FRAME_MAGIC_0   0xAAU        /* Synchronizační bajt #0 */
+#define FRAME_MAGIC_1   0x55U        /* Synchronizační bajt #1 */
 #define HEADER_SIZE     20U          /* 2B magic + 4B seq + 2B len + 8B t_tx + 4B last_rtt_us */
 #define CRC_SIZE        4U
 #define OVERHEAD_SIZE   (HEADER_SIZE + CRC_SIZE)
@@ -43,7 +38,7 @@
 
 static const char *TAG = "UART_RX";
 
-/* Stavy proudového parseru, který skládá rámce bajt po bajtu */
+/* Stavy parseru, který skládá rámce bajt po bajtu */
 typedef enum {
     STATE_SYNC_0 = 0,  /* Čeká na první synchronizační bajt 0xAA */
     STATE_SYNC_1,      /* Čeká na druhý synchronizační bajt 0x55 */
@@ -77,6 +72,9 @@ static portMUX_TYPE s_lock = portMUX_INITIALIZER_UNLOCKED;
 static rx_stats_t s_rx;
 static QueueHandle_t s_uart_queue;
 
+/**
+ *  Zápis/čtení x-bitových čísel bez znaménka do/z bufferu v pořadí Little-Endian.
+ */
 static inline void put_u32_le(uint8_t *p, uint32_t v)
 {
     p[0] = (uint8_t)(v & 0xFFU);
@@ -120,6 +118,11 @@ static inline uint32_t xorshift32(uint32_t *state)
     return x;
 }
 
+/**
+ * Ověří všechny bajty přijatého payloadu vůči deterministické PRNG sekvenci.
+ *
+ * Ze sekvenčního čísla `seq` odvodí shodný seed jako vysílač a zkontroluje celý obsah.
+ */
 static bool verify_payload(uint32_t seq, const uint8_t *src, uint16_t len)
 {
     uint32_t prng = seq ^ 0xA5A55A5AU;
@@ -146,7 +149,7 @@ static bool verify_payload(uint32_t seq, const uint8_t *src, uint16_t len)
     return true;
 }
 
-/* Pošle krátké 14B Echo s časovou značkou zpět vysílači (vejde se rovnou do 128B TX FIFO) */
+/* Pošle krátké 14B Echo s časovou značkou t_tx zpět vysílači (vejde se rovnou do 128B TX FIFO) */
 static void send_echo(uint64_t t_tx)
 {
     uint8_t echo[ECHO_SIZE];
@@ -274,7 +277,7 @@ static void drain_uart(uint8_t *chunk, size_t cap)
     }
 }
 
-/* Úloha přijímače (jádro 1, nejvyšší priorita): reaguje na události UART1 a parsuje data */
+/* Úloha přijímače (jádro 1): reaguje na události UART1, parsuje data a zpracovává chyby */
 static void rx_task(void *arg)
 {
     (void)arg;
@@ -356,6 +359,9 @@ static void stats_task(void *arg)
     }
 }
 
+/**
+ *  Vstupní bod firmwaru přijímače: nastaví UART1, prahy FIFO a spustí úlohy.
+ */
 void app_main(void)
 {
     /* Konfigurace UART1 musí přesně odpovídat vysílači (2 000 000 bps, 8N1) */
